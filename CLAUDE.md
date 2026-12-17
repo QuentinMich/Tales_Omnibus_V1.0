@@ -616,6 +616,20 @@ redémarrer `runserver` si un fichier de templatetags est arrivé.
   (`campagnes`, `encyclopedie`, `univers`, `contact`). Le champ slug est en
   lecture seule dans l'onglet Promotion. Quand le slug d'une page publiée
   change, `wagtail.contrib.redirects` crée une redirection 301.
+- **Importer la bible** (`core/bible.py`, commande `manage.py importer_bible
+  <dossier> [--simulation]`, 17/12) : une page par fichier `.md` (en-tête
+  `clé: valeur` entre deux `---`, puis Markdown simple) dans
+  `<dossier>/08 Pages du site`, images dans `<dossier>/05 Images`. Format
+  détaillé dans le `LISEZ-MOI.md` de ce dossier (le dossier « Tales rangé »
+  de Quentin, PRIVÉ : jamais dans un dépôt). Relançable : une page existante
+  (même type, même slug, même parent) reçoit une nouvelle révision ; une
+  campagne n'a qu'une chronologie (reprise quel que soit son titre). Les
+  paragraphes `[MJ]` sont retirés dès le découpage (`decouper`) ; `publier:
+  non` = brouillon. Les positions sur la carte et les points focaux ne
+  remplacent JAMAIS un réglage fait à la main. Tout dans une transaction
+  (la simulation = rollback, sans copier d'image). Le slug d'une page NEUVE
+  est posé avant `add_child` : sinon un brouillon au titre accentué gardait
+  `mélusine` et était recréé en double au prochain import.
 
 ## En ligne : https://tales-omnibus.fr (depuis le 20/11/2026)
 

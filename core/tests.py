@@ -1023,3 +1023,101 @@ class SecuriteTests(TestCase):
         self.assertTrue(production.SESSION_COOKIE_SECURE)
         self.assertTrue(production.CSRF_COOKIE_SECURE)
         self.assertGreater(production.SECURE_HSTS_SECONDS, 0)
+
+
+class ImporterBibleTests(TestCase):
+    """manage.py importer_bible : des fiches .md -> des pages, sans doublon ni secret."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image as Pil
+        from campagnes.models import CampagnesIndexPage
+        from encyclopedie.models import EncyclopedieIndexPage
+        home = HomePage.objects.first()
+        home.add_child(instance=CampagnesIndexPage(title="Campagnes"))
+        home.add_child(instance=EncyclopedieIndexPage(title="Encyclopédie"))
+
+        self.dossier = tempfile.TemporaryDirectory()
+        racine = Path(self.dossier.name)
+        pages, images = racine / "08 Pages du site", racine / "05 Images"
+        pages.mkdir()
+        images.mkdir()
+        Pil.new("RGB", (40, 60), "green").save(images / "Portrait.png")
+        fiches = {
+            "campagne.md": "---\ntype: campagne\ntitre: La Cour\nstatut: en_cours\n---\nLe synopsis.\n",
+            "carte.md": "---\ntype: carte\ntitre: Carte de l'île\nprincipale: oui\n---\nUne carte.\n",
+            "chrono.md": "---\ntype: chronologie\ntitre: Chroniques\n---\n",
+            "lieu.md": ("---\ntype: lieu\ntitre: Brumecœur\ncategorie: Lieu/Village\ncarte: Carte de l'île\n"
+                        "position: 20, 70\n---\nUn village.\n\n[MJ] Le tumulus est ouvert.\n"),
+            "evenement.md": "---\ntype: evenement\ntitre: L'élection\nordre: 483\nlieu: Brumecœur\n---\nTalan gagne.\n",
+            "heros.md": ("---\ntype: heros\ntitre: Isolde\njoueur: Pseudo\nimage: Portrait.png\n"
+                         "point_focal: 50, 20, 20, 20\ntags: Feiri, magie\n---\n"
+                         "Une barbare.\n\n## Son histoire\nNée en **automne**.\n\n> [MJ] Un secret.\n"),
+            "pnj.md": ("---\ntype: lore\ntitre: Mélusine\ncategorie: Personnage/PNJ\npublier: non\n"
+                       "dans_la_campagne: Rencontrée en forêt.\n---\nUne sorcière.\n\n> Elle ne ment jamais.\n"),
+        }
+        for nom, contenu in fiches.items():
+            (pages / nom).write_text(contenu, encoding="utf-8")
+        self.racine = racine
+
+    def tearDown(self):
+        self.dossier.cleanup()
+
+    def importer(self, simulation=False):
+        from core.bible import importer_bible
+        return importer_bible(self.racine, simulation=simulation)
+
+    def test_import_complet(self):
+        from campagnes.models import CartePage, EvenementPage, HeroPage, LieuPage
+        from encyclopedie.models import LorePage
+        resultat = self.importer()
+
+        isolde = HeroPage.objects.get(title="Isolde")
+        self.assertTrue(isolde.live)
+        self.assertEqual(isolde.joueur_nom, "Pseudo")
+        self.assertIn("Une barbare", isolde.intro)
+        self.assertEqual(isolde.body[0].block_type, "section")
+        self.assertIn("<b>automne</b>", str(isolde.body[0].value["texte"]))
+        self.assertEqual(sorted(t.name for t in isolde.tags.all()), ["Feiri", "magie"])
+        # L'image est importée, et le point focal (en %) converti en pixels
+        self.assertEqual((isolde.main_image.focal_point_x, isolde.main_image.focal_point_y), (20, 12))
+
+        # Le lieu est posé sur la carte, l'événement s'y est passé
+        carte = CartePage.objects.get(title="Carte de l'île")
+        apparition = carte.apparitions.get()
+        self.assertEqual((apparition.lieu.title, apparition.coord_x, apparition.coord_y), ("Brumecœur", 20, 70))
+        self.assertEqual(EvenementPage.objects.get().lieu, LieuPage.objects.get(title="Brumecœur"))
+        self.assertEqual(LieuPage.objects.get().categorie.parent.nom, "Lieu")
+
+        # publier: non = un brouillon, avec sa présence dans la campagne et sa citation dans le corps
+        melusine = LorePage.objects.get(title="Mélusine")
+        self.assertFalse(melusine.live)
+        brouillon = melusine.get_latest_revision_as_object()
+        self.assertEqual([p.texte for p in brouillon.presences.all()], ["Rencontrée en forêt."])
+        self.assertIn("<blockquote>", str(brouillon.body[0].value))
+        self.assertEqual(resultat.secrets, 2)
+
+    def test_les_secrets_ne_sont_jamais_importes(self):
+        from wagtail.models import Page, Revision
+        self.importer()
+        for page in Page.objects.all():
+            self.assertNotIn("[MJ]", str(page.specific.intro if hasattr(page.specific, "intro") else ""))
+        self.assertFalse(any("tumulus" in str(r.content) or "Un secret" in str(r.content)
+                             for r in Revision.objects.all()))
+
+    def test_relancer_ne_cree_aucun_doublon(self):
+        from wagtail.images.models import Image
+        from wagtail.models import Page
+        self.importer()
+        avant = (Page.objects.count(), Image.objects.count())
+        self.importer()
+        self.assertEqual((Page.objects.count(), Image.objects.count()), avant)
+
+    def test_la_simulation_ne_change_rien(self):
+        from wagtail.images.models import Image
+        from wagtail.models import Page
+        avant = (Page.objects.count(), Image.objects.count())
+        resultat = self.importer(simulation=True)
+        self.assertEqual((Page.objects.count(), Image.objects.count()), avant)
+        self.assertTrue(any("Créée : Isolde" in ligne for ligne in resultat.compte_rendu))
